@@ -18,6 +18,8 @@ Node.js 22.5 ou plus récent (le module SQLite intégré de Node est utilisé).
 
 Le compte admin est créé au premier démarrage si l’adresse n’existe pas encore. Le serveur écoute sur `127.0.0.1`. En production, placez-le derrière un proxy HTTPS et définissez `NODE_ENV=production` pour activer l’attribut `Secure` du cookie.
 
+Si le serveur est derrière un proxy inverse de confiance, définissez `TRUSTED_PROXY_IPS` avec son adresse (par exemple `127.0.0.1`). L’application n’accepte alors l’adresse client depuis `X-Forwarded-For` que pour les connexions provenant de cette adresse. Ne renseignez cette valeur que si le port de l’application n’est accessible qu’à travers ce proxy.
+
 ## Fonctionnalités
 
 - Inscription, connexion et déconnexion avec les rôles `user` et `admin`.
@@ -31,7 +33,9 @@ Le compte admin est créé au premier démarrage si l’adresse n’existe pas e
 - Requêtes SQLite préparées, contraintes de rôles, clés étrangères et suppression sécurisée activée.
 - Mots de passe dérivés avec scrypt et sel aléatoire; comparaisons en temps constant.
 - Cookie de session HttpOnly, SameSite Strict, expiration après huit heures et jeton CSRF pour les mutations. Les sessions expirent aussi au redémarrage du serveur.
-- Limite de tentatives de connexion, plafonds de taille pour les textes et fichiers, noms d’upload aléatoires.
+- Limite de 5 inscriptions par IP et 30 requêtes d’authentification par IP sur 15 minutes; échecs de connexion suivis aussi par compte avec délai progressif. Les inscriptions ont leur compteur distinct pour éviter qu’un bruteforce bloque les inscriptions du même réseau.
+- Publication limitée à une histoire toutes les 10 secondes et à 50 histoires existantes par compte sur 24 heures; nettoyage des sessions et compteurs expirés.
+- Même vérification scrypt pour un email connu ou inconnu afin de limiter l’énumération de comptes par mesure du temps de réponse.
 - Échappement des données dans l’interface et affichage des récits comme texte, en-têtes CSP, X-Content-Type-Options et X-Frame-Options.
 - `.env`, base SQL et uploads ignorés par Git.
 

@@ -60,6 +60,7 @@ function verifyPassword(password, stored) {
     return crypto.timingSafeEqual(actual, Buffer.from(hashHex, 'hex'));
   } catch { return false; }
 }
+const DUMMY_PASSWORD_HASH = hashPassword(crypto.randomBytes(32).toString('hex'));
 function encrypt(text) {
   if (!text) return '';
   const iv = crypto.randomBytes(12);
@@ -87,6 +88,9 @@ if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD && !db.prepare('SELECT
 
 const sessions = new Map();
 const attempts = new Map();
+const loginFailures = new Map();
+const storyPostTimes = new Map();
+const trustedProxyIps = new Set((process.env.TRUSTED_PROXY_IPS || '').split(',').map(ip => ip.trim()).filter(Boolean));
 const MAX_BODY = 128 * 1024;
 const MIME = { '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.html': 'text/html; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp' };
 
@@ -95,7 +99,13 @@ function safeEqual(a, b) {
   return aa.length === bb.length && crypto.timingSafeEqual(aa, bb);
 }
 function parseCookies(header = '') {
-  return Object.fromEntries(header.split(';').map(v => v.trim().split(/=(.*)/s).slice(0, 2)).filter(v => v.length === 2).map(([k, v]) => [k, decodeURIComponent(v)]));
+  const cookies = {};
+  for (const part of header.split(';')) {
+    const [name, value, ...rest] = part.trim().split('=');
+    if (!name || value === undefined || rest.length) continue;
+    try { cookies[name] = decodeURIComponent(value); } catch { /* Ignore malformed cookie values. */ }
+  }
+  return cookies;
 }
 function cookie(name, value, maxAge) {
   return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`;
@@ -139,10 +149,52 @@ function storyRow(id, viewerId) {
   return db.prepare(`SELECT s.*,u.display_name,u.avatar, (s.user_id=?) AS mine
     FROM stories s JOIN users u ON u.id=s.user_id WHERE s.id=?`).get(viewerId || -1, id);
 }
+function allowAuthAttempt(ip, kind, max = 10) {
+  const key = `${kind}:${ip}`;
+  const now = Date.now();
+  const limiter = attempts.get(key) || { count: 0, reset: now + 15 * 60_000 };
+  if (now > limiter.reset) { limiter.count = 0; limiter.reset = now + 15 * 60_000; }
+  if (limiter.count >= max) return false;
+  limiter.count += 1;
+  attempts.set(key, limiter);
+  return true;
+}
+function normalizeIp(ip) { return ip?.startsWith('::ffff:') ? ip.slice(7) : (ip || 'unknown'); }
+function clientIp(req) {
+  const remote = normalizeIp(req.socket.remoteAddress);
+  if (!trustedProxyIps.has(remote)) return remote;
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded !== 'string') return remote;
+  const chain = forwarded.split(',').map(ip => normalizeIp(ip.trim())).filter(Boolean);
+  return chain.at(-1) || remote;
+}
+function failureKey(email) {
+  return crypto.createHash('sha256').update(email).digest('hex');
+}
+function failureBlocked(key) {
+  const bucket = loginFailures.get(key);
+  if (!bucket) return false;
+  const now = Date.now();
+  if (now >= bucket.resetAt) { loginFailures.delete(key); return false; }
+  return bucket.blockedUntil > now;
+}
+function recordLoginFailure(key, threshold, maxDelayMs) {
+  const now = Date.now();
+  let bucket = loginFailures.get(key);
+  if (!bucket || now >= bucket.resetAt) bucket = { count: 0, resetAt: now + 15 * 60_000, blockedUntil: 0 };
+  bucket.count += 1;
+  if (bucket.count >= threshold) {
+    const exponent = Math.min(bucket.count - threshold, 10);
+    bucket.blockedUntil = now + Math.min(1000 * (2 ** exponent), maxDelayMs);
+  }
+  loginFailures.set(key, bucket);
+}
 
 async function route(req, res) {
   const url = new URL(req.url, 'http://localhost');
-  const pathname = decodeURIComponent(url.pathname);
+  let pathname;
+  try { pathname = decodeURIComponent(url.pathname); }
+  catch { return send(res, 400, { error: 'URL invalide.' }); }
   const session = auth(req);
   if (pathname.startsWith('/api/')) {
     if (req.method === 'GET' && pathname === '/api/me') {
@@ -150,22 +202,32 @@ async function route(req, res) {
       return send(res, 200, { user: userView(current), csrf: session?.csrf || null });
     }
     if (req.method === 'POST' && ['/api/register', '/api/login'].includes(pathname)) {
-      const ip = req.socket.remoteAddress || 'unknown';
-      const limiter = attempts.get(ip) || { count: 0, reset: Date.now() + 15 * 60_000 };
-      if (Date.now() > limiter.reset) { limiter.count = 0; limiter.reset = Date.now() + 15 * 60_000; }
-      if (limiter.count >= 10) return send(res, 429, { error: 'Trop de tentatives. Réessayez dans quelques minutes.' });
+      const ip = clientIp(req);
+      const kind = pathname === '/api/register' ? 'register' : 'login';
+      const max = kind === 'register' ? 5 : 30;
+      if (!allowAuthAttempt(ip, kind, max)) return send(res, 429, { error: 'Trop de tentatives. Réessayez dans quelques minutes.' });
       let data; try { data = await readBody(req); } catch (e) { return send(res, 400, { error: e.message }); }
       if (pathname === '/api/register') {
         const email = String(data.email || '').trim().toLowerCase();
         const display = String(data.displayName || '').trim(); const password = String(data.password || '');
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 || display.length < 2 || display.length > 40 || password.length < 12 || password.length > 128 || !/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/[0-9]/.test(password)) return send(res, 400, { error: 'Vérifiez votre email, pseudo et mot de passe (12 caractères minimum avec majuscule, minuscule et chiffre).' });
-        try { const result = db.prepare('INSERT INTO users(email,display_name,password_hash) VALUES(?,?,?)').run(email, display, hashPassword(password));
-          return createSession(res, Number(result.lastInsertRowid));
-        } catch { return send(res, 409, { error: 'Cette adresse email est déjà utilisée.' }); }
+        const passwordHash = hashPassword(password);
+        db.prepare('INSERT INTO users(email,display_name,password_hash) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING').run(email, display, passwordHash);
+        return send(res, 200, { message: 'Si cette adresse était disponible, le compte a été créé. Tu peux maintenant essayer de te connecter.' });
       }
       const email = String(data.email || '').trim().toLowerCase(); const row = db.prepare('SELECT * FROM users WHERE email=?').get(email);
-      if (!row || !verifyPassword(String(data.password || ''), row.password_hash)) { limiter.count++; attempts.set(ip, limiter); return send(res, 401, { error: 'Email ou mot de passe incorrect.' }); }
-      attempts.delete(ip); return createSession(res, row.id);
+      const password = String(data.password || '');
+      const accountKey = `account:${failureKey(email)}`;
+      const ipKey = `ip:${ip}`;
+      if (failureBlocked(accountKey) || failureBlocked(ipKey)) return send(res, 429, { error: 'Trop de tentatives. Réessaie plus tard.' });
+      const matches = verifyPassword(password.slice(0, 128), row?.password_hash || DUMMY_PASSWORD_HASH);
+      if (!row || password.length > 128 || !matches) {
+        recordLoginFailure(accountKey, 5, 60_000);
+        recordLoginFailure(ipKey, 18, 15 * 60_000);
+        return send(res, 401, { error: 'Email ou mot de passe incorrect.' });
+      }
+      loginFailures.delete(accountKey);
+      return createSession(res, row.id);
     }
     if (req.method === 'POST' && pathname === '/api/logout') {
       const current = requireAuth(req, res); if (!current) return;
@@ -184,7 +246,12 @@ async function route(req, res) {
       let data; try { data = await readBody(req); } catch (e) { return send(res, 400, { error: e.message }); }
       const title = String(data.title || '').trim(); const body = String(data.body || '').trim(); const sensitive = String(data.sensitive || '').trim();
       if (title.length < 3 || title.length > 120 || body.length < 10 || body.length > 5000 || sensitive.length > 1000) return send(res, 400, { error: 'Titre (3–120 caractères), histoire (10–5000 caractères) ou note privée invalide.' });
+      const now = Date.now();
+      if ((storyPostTimes.get(current.userId) || 0) > now) return send(res, 429, { error: 'Attends quelques secondes avant de publier une autre histoire.' });
+      const recentCount = db.prepare(`SELECT COUNT(*) AS count FROM stories WHERE user_id=? AND created_at >= datetime('now','-1 day')`).get(current.userId).count;
+      if (recentCount >= 50) return send(res, 429, { error: 'Tu as atteint la limite de 50 histoires sur 24 heures.' });
       const result = db.prepare('INSERT INTO stories(user_id,title,body,sensitive_enc) VALUES(?,?,?,?)').run(current.userId, title, body, encrypt(sensitive));
+      storyPostTimes.set(current.userId, now + 10_000);
       return send(res, 201, { story: storyView(storyRow(Number(result.lastInsertRowid), current.userId), true) });
     }
     const match = pathname.match(/^\/api\/stories\/(\d+)$/);
@@ -245,6 +312,8 @@ async function route(req, res) {
   return send(res, 404, 'Page introuvable.');
 }
 function createSession(res, userId) {
+  for (const [sessionId, saved] of sessions) if (saved.expires < Date.now()) sessions.delete(sessionId);
+  if (sessions.size >= 5000) sessions.delete(sessions.keys().next().value);
   const id = crypto.randomBytes(32).toString('hex'); const csrf = crypto.randomBytes(24).toString('hex');
   sessions.set(id, { userId, csrf, expires: Date.now() + 8 * 60 * 60 * 1000 });
   const signature = crypto.createHmac('sha256', sessionSecret).update(id).digest('hex');
@@ -261,4 +330,10 @@ const server = http.createServer((req, res) => {
 });
 const port = Number(process.env.PORT || 3000);
 server.listen(port, '127.0.0.1', () => console.log(`Récits entre nous disponible sur http://localhost:${port}`));
-for (const [key, val] of sessions) if (val.expires < Date.now()) sessions.delete(key);
+setInterval(() => {
+  const now = Date.now();
+  for (const [sessionId, saved] of sessions) if (saved.expires < now) sessions.delete(sessionId);
+  for (const [key, limiter] of attempts) if (limiter.reset < now) attempts.delete(key);
+  for (const [key, bucket] of loginFailures) if (bucket.resetAt < now) loginFailures.delete(key);
+  for (const [userId, nextAllowed] of storyPostTimes) if (nextAllowed < now) storyPostTimes.delete(userId);
+}, 60_000).unref();
