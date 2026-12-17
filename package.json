@@ -1,0 +1,8 @@
+{
+  "name": "recits-entre-nous",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Forum sécurisé de partage d'histoires, construit avec Node.js et SQLite.",
+  "scripts": { "start": "node server.js", "dev": "node --watch server.js" },
+  "engines": { "node": ">=22.5" }
+}

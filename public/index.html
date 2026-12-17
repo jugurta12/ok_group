@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f4ee"><title>Récits entre nous</title><link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar"><a class="brand" href="/" aria-label="Accueil">R<span>·</span>N</a><nav id="nav"></nav></header>
+  <main>
+    <section class="hero"><p class="eyebrow">UN ESPACE POUR SE RACONTER</p><h1>Les histoires nous<br><em>rapprochent.</em></h1><p class="intro">Un forum bienveillant pour partager un moment de vie, lire les récits des autres et se sentir moins seul.</p><a class="button primary" href="#ecrire">Raconter mon histoire <span>↗</span></a><span class="hero-note">Une communauté. Des histoires vraies.</span></section>
+    <section class="stats" aria-label="À propos"><div><strong>01</strong><span>Prends la parole<br>à ton rythme</span></div><div><strong>02</strong><span>Lis et découvre<br>d’autres parcours</span></div><div><strong>03</strong><span>Une note privée<br>chiffrée pour toi</span></div></section>
+    <section class="stories-section" id="histoires"><div class="section-head"><div><p class="eyebrow">LE FIL DE LA COMMUNAUTÉ</p><h2>Histoires partagées</h2></div><form id="search" class="search"><label class="sr-only" for="query">Chercher une histoire</label><input id="query" name="q" placeholder="Un mot, un sujet…"><button aria-label="Rechercher">⌕</button></form></div><div id="stories" class="story-grid" aria-live="polite"></div><div id="load-more-wrap" style="display:none;text-align:center;margin-top:30px"><button id="load-more" class="submit" type="button" style="border-radius:50%;width:48px;height:48px;padding:0;font-size:22px" aria-label="Charger six histoires supplémentaires" title="Charger plus">↓</button><div style="font-size:10px;color:#75807a;margin-top:9px">Charger plus</div></div></section>
+    <section class="write-section" id="ecrire"><div class="write-copy"><p class="eyebrow">À TON TOUR</p><h2>Chaque histoire<br>mérite sa place.</h2><p>Écris ce que tu as envie de partager. Tu peux aussi garder une note personnelle, chiffrée et visible par toi seul.</p><div class="privacy-note">🔒 <span><b>Ton espace reste le tien.</b><br>Tu peux modifier ou supprimer tes publications quand tu veux.</span></div></div><div id="composer" class="panel"></div></section>
+    <section id="admin-panel" class="admin-section hidden"><p class="eyebrow">ESPACE MODÉRATION</p><h2>Administration</h2><div id="admin-data"></div></section>
+  </main>
+  <footer><a class="brand" href="/">R<span>·</span>N</a><span>Récits entre nous · Un espace d’écoute et de partage</span><a href="#histoires">Retour aux histoires ↑</a></footer>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
